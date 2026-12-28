@@ -1,0 +1,30 @@
+[project]
+name = "paperleaf"
+version = "1.0.0"
+description = "A calm, private, offline-first personal diary app with a Warm & Cozy visual identity."
+requires-python = ">=3.11"
+dependencies = [
+    "flet==1.2.2",
+]
+
+[tool.flet]
+org = "com.paperleaf"
+product = "Paperleaf"
+company = "Paperleaf"
+copyright = "Copyright (c) 2026 Paperleaf"
+
+[tool.flet.app]
+path = "src"
+module = "main"
+
+[tool.flet.android]
+split_per_abi = false
+adaptive_icon_background = "#081D18"
+
+[tool.flet.splash]
+color = "#081D18"
+dark_color = "#081D18"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

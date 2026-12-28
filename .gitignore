@@ -1,0 +1,35 @@
+# Virtual environments
+.venv/
+venv/
+
+# Personal local database & backups
+.data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.bak
+
+# Python caches & packaging
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Android build outputs & signing secrets
+*.apk
+*.aab
+*.jks
+*.keystore
+key.properties
+
+# Secrets & local temp files
+.env
+.env.*
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
