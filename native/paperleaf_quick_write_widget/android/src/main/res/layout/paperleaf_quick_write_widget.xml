@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Native Android AppWidget layout (RemoteViews).
+  Only a subset of Android views are supported inside home-screen widgets
+  (LinearLayout, ImageView, TextView, etc. — no custom Flutter views).
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/quick_write_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/paperleaf_widget_bg"
+    android:clickable="true"
+    android:focusable="true"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingLeft="16dp"
+    android:paddingTop="12dp"
+    android:paddingRight="16dp"
+    android:paddingBottom="12dp">
+
+    <!-- Paperleaf emerald & gold journal emblem. -->
+    <ImageView
+        android:id="@+id/quick_write_icon"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
+        android:contentDescription="@string/paperleaf_quick_write_widget_label"
+        android:scaleType="fitCenter"
+        android:src="@drawable/paperleaf_widget_icon" />
+
+    <!-- Subtle vertical gold accent bar. -->
+    <ImageView
+        android:layout_width="2dp"
+        android:layout_height="34dp"
+        android:layout_marginLeft="12dp"
+        android:layout_marginRight="12dp"
+        android:importantForAccessibility="no"
+        android:src="@drawable/paperleaf_widget_accent_bar" />
+
+    <!-- Minimal cream serif heading + quiet supporting line. -->
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/quick_write_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="serif"
+            android:maxLines="1"
+            android:text="@string/paperleaf_quick_write_title"
+            android:textColor="#FAF5EE"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/quick_write_subtitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif"
+            android:maxLines="1"
+            android:text="@string/paperleaf_quick_write_subtitle"
+            android:textColor="#CFC4B2"
+            android:textSize="12sp" />
+    </LinearLayout>
+</LinearLayout>

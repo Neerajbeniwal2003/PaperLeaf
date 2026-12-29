@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  AppWidgetProviderInfo metadata read by Android's widget picker.
+  - `updatePeriodMillis="0"`: zero background wakeups / zero battery drain.
+  - `previewLayout`: live crisp widget preview on Android 12+ (API 31+).
+  - `previewImage`: fallback preview icon on Android 7–11.
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/paperleaf_quick_write_widget_description"
+    android:initialLayout="@layout/paperleaf_quick_write_widget"
+    android:minHeight="64dp"
+    android:minWidth="250dp"
+    android:previewImage="@drawable/paperleaf_widget_icon"
+    android:previewLayout="@layout/paperleaf_quick_write_widget"
+    android:resizeMode="horizontal"
+    android:targetCellHeight="1"
+    android:targetCellWidth="4"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen" />

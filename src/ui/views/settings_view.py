@@ -1,4 +1,27 @@
-"""Screen 5: Settings — Real personalization, offline backups, and PIN lock."""
+"""
+MODULE OVERVIEW:
+This file implements Screen 5 (Settings) — real offline personalization preferences,
+optional local PIN passcode management, backup export/import tools, storage stats,
+and double-confirmed data wipe.
+
+WHAT THIS FILE DOES:
+1. Displays Personalize settings (Your name, Week starts on, Default history sort).
+2. Displays Reading & Writing settings (Editor text size, Editor font style Sans/Serif).
+3. Manages optional offline 4–6 digit PIN lock (enable, change, lock now, turn off).
+4. Shows live local storage stats and exports/imports `.json`, `.db` snapshots, and `.md`
+   via Android's Storage Access Framework (`ft.FilePicker`).
+5. Provides a two-step "Delete all entries" confirmation requiring typing `DELETE`.
+
+IMPORTANT COMPONENTS:
+- SettingsView.refresh: Reloads `AppSettings` and `StorageStats` and rebuilds all sections.
+- SettingsView._export_json / _export_sqlite / _export_markdown / _import_backup: Async SAF flows.
+- SettingsView._open_set_pin_dialog / _open_disable_pin_dialog / _open_wipe_dialog: Modal dialogs.
+
+CONNECTIONS:
+- Depends on: `flet`, `pathlib`, `BackupImportPreview`, `LockService`, `AppState`,
+  `ui.components`, `ui.theme`, and `utils.dates.today_iso`.
+- Used by: `AppRouter` (`src/ui/router.py`) and smoke tests.
+"""
 
 from __future__ import annotations
 
@@ -25,7 +48,9 @@ class SettingsView:
     ) -> None:
         self.page = page
         self.state = state
+        # Shared `ft.FilePicker` service registered in `main.py` (`page.services`).
         self._file_picker = file_picker
+        # Callback provided by `AppRouter` to notify Home, History, and Calendar when settings change.
         self._on_settings_changed = on_settings_changed
 
         self._body_list = ft.ListView(
@@ -41,6 +66,7 @@ class SettingsView:
         self.root = ft.SafeArea(content=self._body_list, expand=True)
 
     def refresh(self) -> None:
+        """Reload preferences and DB stats from SQLite and rebuild all Settings sections."""
         s = self.state.reload_settings()
         stats = self.state.settings_service.get_storage_stats()
 
@@ -107,7 +133,7 @@ class SettingsView:
             ),
         ])
 
-        # Privacy section
+        # Privacy section — "Lock now" and "Turn off passcode" appear only while PIN is enabled.
         pin_rows: list[ft.Control] = [
             self._action_row(
                 icon=ft.Icons.LOCK_OUTLINE_ROUNDED if not s.pin_enabled else ft.Icons.LOCK_ROUNDED,
@@ -136,7 +162,7 @@ class SettingsView:
             ])
         privacy_card = self._grouped_card(pin_rows)
 
-        # Data & Backups section
+        # Data & Backups section (uses `page.run_task` because `FilePicker` methods are async).
         storage_summary = (
             f"{stats.entry_count} entries · {stats.tag_count} tags · "
             f"{stats.total_words:,} words · {stats.formatted_size}"
@@ -247,6 +273,7 @@ class SettingsView:
 
     # --- Layout helpers ---
     def _section(self, title: str, card: ft.Control) -> ft.Column:
+        """Pair an uppercase section heading with a grouped ivory card."""
         return ft.Column(
             controls=[section_header(title), card],
             spacing=8,
@@ -261,6 +288,7 @@ class SettingsView:
 
     @staticmethod
     def _divider() -> ft.Divider:
+        # `leading_indent=48` aligns the divider cleanly under row text past the icon.
         return ft.Divider(height=1, color=Colors.BORDER_SUBTLE, leading_indent=48)
 
     @staticmethod
@@ -272,6 +300,7 @@ class SettingsView:
         title_color: str = Colors.TEXT_PRIMARY,
         icon_color: str = Colors.PRIMARY,
     ) -> ft.Container:
+        """Reusable Settings row with leading icon, title/subtitle, and trailing chevron."""
         return ft.Container(
             content=ft.Row(
                 controls=[
@@ -312,6 +341,7 @@ class SettingsView:
         current: str,
         on_select: Callable[[str], None],
     ) -> ft.Container:
+        """Render a Settings row with tappable pill options (e.g. Mon / Sun)."""
         pills: list[ft.Control] = []
         for value, label in options:
             active = value == current
@@ -327,6 +357,7 @@ class SettingsView:
                     border_radius=Radii.PILL,
                     padding=ft.Padding.symmetric(horizontal=11, vertical=6),
                     ink=True,
+                    # Default parameter `v=value` prevents the loop-closure bug.
                     on_click=lambda _, v=value: on_select(v),
                 )
             )
@@ -375,12 +406,14 @@ class SettingsView:
         self._notify_and_refresh()
 
     def _notify_and_refresh(self) -> None:
+        """Reload settings, update sibling views via router callback, and redraw Settings."""
         self.state.reload_settings()
         self._on_settings_changed()
         self.refresh()
         self.page.update()
 
     def _edit_display_name(self, _=None) -> None:
+        """Open a dialog to edit the optional name used in the Home screen greeting."""
         name_field = ft.TextField(
             value=self.state.settings.display_name,
             hint_text="e.g. Neeraj",
@@ -414,6 +447,7 @@ class SettingsView:
 
     # --- PIN dialogs ---
     def _open_set_pin_dialog(self, _=None) -> None:
+        """Open a dialog to create or change the 4–6 digit offline passcode."""
         pin_field = ft.TextField(
             label="New 4–6 digit passcode",
             password=True,
@@ -453,6 +487,7 @@ class SettingsView:
                 error_text.visible = True
                 self.page.update()
                 return
+            # Store only the salted PBKDF2 hash, never the raw PIN digits.
             pin_hash, pin_salt = LockService.hash_pin(p1)
             self.state.settings_service.save_pin(pin_hash, pin_salt)
             self.state.unlocked = True
@@ -492,6 +527,7 @@ class SettingsView:
         self.page.show_dialog(dialog)
 
     def _open_disable_pin_dialog(self, _=None) -> None:
+        """Require entering the current passcode before disabling PIN protection."""
         current_field = ft.TextField(
             label="Enter current passcode",
             password=True,
@@ -532,7 +568,7 @@ class SettingsView:
         )
         self.page.show_dialog(dialog)
 
-    # --- Export / Import ---
+    # --- Export / Import (async because native OS file pickers wait for user choice) ---
     async def _export_json(self) -> None:
         path = await self._file_picker.save_file(
             dialog_title="Save Paperleaf JSON Backup",
@@ -540,6 +576,7 @@ class SettingsView:
             allowed_extensions=["json"],
         )
         if not path:
+            # User cancelled the OS dialog.
             return
         try:
             _, count = self.state.backup_service.export_json(path)
@@ -591,6 +628,7 @@ class SettingsView:
         self._show_import_mode_dialog(preview)
 
     def _show_import_mode_dialog(self, preview: BackupImportPreview) -> None:
+        """Ask the user whether to Merge (skip duplicates) or Replace existing entries."""
         def run_import(mode: str):
             self.page.pop_dialog()
             try:
@@ -623,6 +661,7 @@ class SettingsView:
 
     # --- Danger Zone ---
     def _open_wipe_dialog(self, _=None) -> None:
+        """Double-confirm permanent deletion by requiring the user to type `DELETE`."""
         confirm_field = ft.TextField(
             hint_text="Type DELETE to confirm",
             filled=True,

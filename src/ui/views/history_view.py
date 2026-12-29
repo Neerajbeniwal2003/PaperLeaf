@@ -1,4 +1,25 @@
-"""Screen 3: Diary History — Chronological list, offline search, and filters."""
+"""
+MODULE OVERVIEW:
+This file implements Screen 3 (Diary History) — Paperleaf's searchable, filterable,
+sortable, paginated timeline grouped under month headings.
+
+WHAT THIS FILE DOES:
+1. Provides debounced real-time offline search across entry titles, bodies, and tags.
+2. Offers horizontal filter chips: All, Favorites, Tags (opens bottom sheet), and 7 moods.
+3. Toggles sort order between Newest and Oldest (and syncs default sort from Settings).
+4. Groups loaded entries under uppercase month headers (e.g. "DECEMBER 2026").
+5. Paginates results in batches of 25 entries (`PAGE_SIZE`) with a "Load more" button.
+
+IMPORTANT COMPONENTS:
+- HistoryView.refresh / _load_more: Queries filtered entries via `EntryService`.
+- HistoryView._on_search_change / _debounced_search: Waits 220 ms after typing stops before querying SQLite.
+- HistoryView._open_tag_filter_sheet: Displays all tags with entry counts using safe closure bindings.
+
+CONNECTIONS:
+- Depends on: `asyncio`, `flet`, `models`, `AppState`, `EditorLaunchArgs`, `ui.components`,
+  `ui.theme`, and `utils.dates`.
+- Used by: `AppRouter` (`src/ui/router.py`) and `tests/test_qa_pass01.py`.
+"""
 
 from __future__ import annotations
 
@@ -18,6 +39,7 @@ from ui.theme import Colors, Fonts, Radii, Spacing
 from utils.dates import format_month_header, today_iso
 
 
+# Number of entries fetched from SQLite per pagination batch for smooth Android scrolling.
 PAGE_SIZE = 25
 
 
@@ -26,6 +48,7 @@ class HistoryView:
         self.page = page
         self.state = state
 
+        # Current active search/filter/sort state.
         self._search_query: str = ""
         self._mood_filter: Optional[str] = None
         self._favorite_only: bool = False
@@ -34,6 +57,7 @@ class HistoryView:
         self._sort_order: str = state.settings.default_sort
         self._loaded_entries: list[Entry] = []
         self._total_count: int = 0
+        # Holds the pending async debounce task so rapid typing cancels previous timers.
         self._search_task: Optional[asyncio.Task] = None
 
         self._clear_search_btn = ft.IconButton(
@@ -43,6 +67,7 @@ class HistoryView:
             visible=False,
             on_click=self._clear_search,
         )
+        # Rounded pill search field with magnifying glass prefix and clear (×) suffix.
         self._search_field = ft.TextField(
             hint_text="Search thoughts, titles, tags…",
             hint_style=ft.TextStyle(
@@ -78,6 +103,7 @@ class HistoryView:
             size=12,
             color=Colors.TEXT_MUTED,
         )
+        # Horizontal scrollable chip bar (`HIDDEN` hides the visual scrollbar on mobile).
         self._chips_row = ft.Row(
             spacing=8,
             scroll=ft.ScrollMode.HIDDEN,
@@ -93,6 +119,7 @@ class HistoryView:
             ),
         )
 
+        # Keep title, search input, and chips pinned above the scrolling list.
         header = ft.Container(
             content=ft.Column(
                 controls=[
@@ -136,10 +163,12 @@ class HistoryView:
         return "Oldest" if self._sort_order == "oldest" else "Newest"
 
     def sync_default_sort(self) -> None:
+        """Update History's sort direction when the user changes Default Sort in Settings."""
         self._sort_order = self.state.settings.default_sort
         self._sort_label.value = self._sort_text()
 
     def refresh(self, reset_pagination: bool = True) -> None:
+        """Rebuild filter chips, query SQLite for matching entries, and re-render the list."""
         svc = self.state.entry_service
         self._sort_label.value = self._sort_text()
         self._build_chips()
@@ -151,6 +180,7 @@ class HistoryView:
         self._render_entries(entry_filter.is_active)
 
     def _load_more(self, _=None) -> None:
+        """Fetch the next page of results using `offset=len(self._loaded_entries)`."""
         entry_filter = self._make_filter(limit=PAGE_SIZE, offset=len(self._loaded_entries))
         more = self.state.entry_service.list_filtered(entry_filter)
         self._loaded_entries.extend(more)
@@ -158,6 +188,7 @@ class HistoryView:
         self.page.update()
 
     def _make_filter(self, limit: int, offset: int) -> EntryFilter:
+        """Bundle current UI search/filter/sort state into an `EntryFilter` dataclass."""
         return EntryFilter(
             search_query=self._search_query,
             mood=self._mood_filter,
@@ -169,6 +200,7 @@ class HistoryView:
         )
 
     def _build_chips(self) -> None:
+        """Rebuild the horizontal scrollable filter chip bar reflecting active selections."""
         chips: list[ft.Control] = []
         any_filter = bool(self._mood_filter or self._favorite_only or self._tag_filter)
 
@@ -188,7 +220,7 @@ class HistoryView:
             )
         )
 
-        # Tags dropdown chip
+        # Tags dropdown chip shows the tag's original display casing when active.
         tag_label = f"#{self._tag_filter_display or self._tag_filter}" if self._tag_filter else "Tags"
         chips.append(
             filter_chip(
@@ -212,6 +244,7 @@ class HistoryView:
         self._chips_row.controls = chips
 
     def _render_entries(self, filter_active: bool) -> None:
+        """Render grouped entry cards, the 'Load more' button, or the right empty state."""
         if not self._loaded_entries:
             if filter_active:
                 self._list_view.controls = [
@@ -242,6 +275,7 @@ class HistoryView:
         last_month = ""
         for entry in self._loaded_entries:
             month_header = format_month_header(entry.entry_date)
+            # Insert an uppercase month label whenever the month changes.
             if month_header != last_month:
                 last_month = month_header
                 controls.append(
@@ -257,6 +291,7 @@ class HistoryView:
                 )
             controls.append(entry_card(entry, on_tap=self._open_entry))
 
+        # Show pagination button only when additional entries remain in SQLite.
         if len(self._loaded_entries) < self._total_count:
             remaining = self._total_count - len(self._loaded_entries)
             controls.append(
@@ -273,18 +308,22 @@ class HistoryView:
         self._list_view.controls = controls
 
     def _on_search_change(self, e: ft.Event[ft.TextField]) -> None:
+        """Triggered on every keystroke in the search box; debounces queries by 220 ms."""
         self._search_query = e.control.value or ""
         self._clear_search_btn.visible = bool(self._search_query)
+        # Cancel the previous countdown if the user keeps typing quickly.
         if self._search_task and not self._search_task.done():
             self._search_task.cancel()
         self._search_task = self.page.run_task(self._debounced_search)
 
     async def _debounced_search(self) -> None:
+        """Wait briefly after typing pauses before querying SQLite and updating the list."""
         try:
             await asyncio.sleep(0.22)
             self.refresh(reset_pagination=True)
             self.page.update()
         except asyncio.CancelledError:
+            # Expected when another keystroke cancels the older task.
             pass
 
     def _clear_search(self, _=None) -> None:
@@ -324,6 +363,7 @@ class HistoryView:
         self._reset_facet_filters()
 
     def _open_tag_filter_sheet(self, _=None) -> None:
+        """Open a bottom sheet listing all tags with entry counts."""
         tags = self.state.entry_service.list_tags()
 
         def pick_tag(tag_name: Optional[str], display_name: Optional[str] = None):
@@ -372,6 +412,9 @@ class HistoryView:
                         border_radius=Radii.BUTTON,
                         padding=ft.Padding.symmetric(horizontal=14, vertical=11),
                         ink=True,
+                        # IMPORTANT PYTHON CLOSURE FIX:
+                        # Capture `name=t.name`, `disp=t.display_name`, and `is_sel=selected`
+                        # as default arguments so every row keeps ITS OWN values instead of the last tag's!
                         on_click=lambda _, name=t.name, disp=t.display_name, is_sel=selected: pick_tag(
                             None if is_sel else name,
                             None if is_sel else disp,
@@ -415,6 +458,7 @@ class HistoryView:
         self.page.show_dialog(sheet)
 
     def _open_entry(self, entry: Entry) -> None:
+        """Open a tapped entry card in calm Reading View."""
         self.state.open_editor(
             EditorLaunchArgs(entry_id=entry.id, start_in_read_mode=True)
         )

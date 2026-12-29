@@ -1,0 +1,21 @@
+# Minimal local Android-only Flutter plugin providing the native Paperleaf Quick Write widget.
+# Living outside `build/` guarantees the widget survives every clean `flet build apk`.
+name: paperleaf_quick_write_widget
+description: Native Android home-screen Quick Write AppWidget for Paperleaf.
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+  flutter: '>=3.7.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.paperleaf.widget
+        pluginClass: PaperleafQuickWriteWidgetPlugin

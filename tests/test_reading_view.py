@@ -1,4 +1,22 @@
-"""Regression tests for Reading View body visibility and ft.Text height usage."""
+"""
+MODULE OVERVIEW:
+This file holds regression tests preventing the Android invisible-body bug caused by
+passing line spacing to `ft.Text(height=...)` instead of `style=ft.TextStyle(height=...)`.
+
+WHAT THIS FILE DOES:
+1. Parametrizes Reading View tests across 0, 1, 50, 339, and 1,000-word entries.
+2. Confirms `_read_body.height` is always `None` (no pixel box clipping) while `style.height` is `1.65`.
+3. Walks every `ft.Text` inside `entry_card` and `prompt_card` to ensure none set `LayoutControl.height`.
+
+IMPORTANT COMPONENTS:
+- _walk_controls: Recursively traverses a Flet control tree.
+- test_reading_view_renders_full_body_without_pixel_height_clip.
+- test_cards_text_controls_never_set_layout_height_for_line_spacing.
+
+CONNECTIONS:
+- Depends on: `flet`, `pytest`, `database`, `models`, `services`, `state`, `cards`, `EditorView`, `utils`.
+- Used by: Run via `pytest -v`.
+"""
 
 from __future__ import annotations
 
@@ -42,6 +60,7 @@ class FakePage:
 
 
 def _make_state():
+    """Create a fresh in-memory `AppState` for isolated UI control assertions."""
     db = DatabaseManager(":memory:")
     run_migrations(db)
     er, tr, dr, pr, sr = (
@@ -58,6 +77,7 @@ def _make_state():
 
 
 def _walk_controls(ctrl):
+    """Generator yielding a Flet control and all nested child controls recursively."""
     yield ctrl
     for attr in ("content", "controls", "leading", "title", "subtitle", "trailing"):
         child = getattr(ctrl, attr, None)
@@ -69,8 +89,10 @@ def _walk_controls(ctrl):
             yield from _walk_controls(child)
 
 
+# `@pytest.mark.parametrize` runs this test function once for each listed word count.
 @pytest.mark.parametrize("word_total", [0, 1, 50, 339, 1000])
 def test_reading_view_renders_full_body_without_pixel_height_clip(word_total: int):
+    """Ensure Reading View preserves full untruncated text and leaves `ft.Text.height` as `None`."""
     db, state = _make_state()
     try:
         page = FakePage()
@@ -118,6 +140,7 @@ def test_reading_view_renders_full_body_without_pixel_height_clip(word_total: in
 
 
 def test_cards_text_controls_never_set_layout_height_for_line_spacing():
+    """Guard against accidentally passing `height=1.x` directly to `ft.Text` in card components."""
     db, state = _make_state()
     try:
         entry = state.entry_service.save_entry(

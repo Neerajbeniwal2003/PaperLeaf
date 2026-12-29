@@ -1,0 +1,22 @@
+<!--
+  Plugin AndroidManifest.xml — Gradle's Manifest Merger automatically combines this
+  into Paperleaf's final APK manifest on every build (no edits inside `build/` needed).
+
+  `AppWidgetProvider` is an Android BroadcastReceiver that listens for widget updates
+  and tells the launcher which XML metadata describes the widget's layout and size.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <receiver
+            android:name="com.paperleaf.widget.QuickWriteWidgetProvider"
+            android:exported="true"
+            android:label="@string/paperleaf_quick_write_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/paperleaf_quick_write_widget_info" />
+        </receiver>
+    </application>
+</manifest>

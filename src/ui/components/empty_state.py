@@ -1,4 +1,18 @@
-"""Minimalist warm empty-state component."""
+"""
+MODULE OVERVIEW:
+This file renders the calm centered empty-state view shown when there are no diary
+entries yet or when a search/filter produces zero matches.
+
+WHAT THIS FILE DOES:
+1. Displays a soft circular icon badge, serif heading, descriptive subtitle, and optional CTA button.
+
+IMPORTANT COMPONENTS:
+- empty_state: Reusable helper returning a padded `ft.Container`.
+
+CONNECTIONS:
+- Depends on: `flet`, `ui.components.buttons` (`primary_button`, `secondary_button`), `ui.theme`.
+- Used by: `HomeView` and `HistoryView`.
+"""
 
 from __future__ import annotations
 
@@ -18,7 +32,9 @@ def empty_state(
     on_cta: Optional[Callable] = None,
     cta_secondary: bool = False,
 ) -> ft.Container:
+    """Build a friendly empty-state placeholder with an optional action button."""
     controls: list[ft.Control] = [
+        # Soft rounded icon badge echoing a notebook seal.
         ft.Container(
             content=ft.Icon(icon, size=32, color=Colors.PRIMARY),
             width=68,
@@ -41,10 +57,12 @@ def empty_state(
             size=14,
             color=Colors.TEXT_SECONDARY,
             text_align=ft.TextAlign.CENTER,
+            # Limit line width so paragraphs stay comfortably readable.
             width=260,
         ),
     ]
     if cta_label and on_cta:
+        # Use a softer secondary button for actions like "Clear filters".
         btn = (
             secondary_button(cta_label, on_cta)
             if cta_secondary

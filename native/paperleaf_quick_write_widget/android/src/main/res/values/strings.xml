@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="paperleaf_quick_write_widget_label">Paperleaf Quick Write</string>
+    <string name="paperleaf_quick_write_widget_description">Open straight into a quiet new diary page.</string>
+    <string name="paperleaf_quick_write_title">Write something...</string>
+    <string name="paperleaf_quick_write_subtitle">A quiet place for your thoughts</string>
+</resources>

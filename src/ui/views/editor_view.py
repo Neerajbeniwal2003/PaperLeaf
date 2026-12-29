@@ -1,4 +1,39 @@
-"""Screen 2: Distraction-free Diary Writing Editor (full focus, no bottom nav)."""
+"""
+MODULE OVERVIEW:
+This file implements Screen 2 (Diary Writing Editor & Reading View) — Paperleaf's
+distraction-free full-screen sanctuary for writing, reading, editing, exporting,
+and deleting a single diary entry.
+
+WHAT THIS FILE DOES:
+1. Opens in one of three modes: blank new page, resumed uncommitted draft (`Draft · N words`),
+   or existing saved entry (calm Reading View with an "Edit entry" button).
+2. Updates live word count on every keystroke via `count_words()` + `format_word_count()`.
+3. Auto-saves unsaved edits to `active_draft` 1.2 seconds after typing pauses (`_autosave_after_delay`),
+   and immediately flushes drafts on app pause/close (`flush_draft`) without clobbering unrelated drafts.
+4. Supports editable entry date (`ft.DatePicker`), 7 moods (`show_mood_picker_sheet`),
+   custom tags (`show_tag_picker_sheet`), favorite star toggle, Reading/Edit menu toggle,
+   single-entry Markdown export (`ft.FilePicker`), and confirmed deletion.
+
+DATA JOURNEY WHEN USER TAPS "SAVE":
+1. `_save_btn` receives click → calls `_save_entry()`.
+2. Pending auto-draft timer task is cancelled so it can't re-create a draft after saving.
+3. `_save_entry()` reads `_title_field.value`, `_content_field.value`, `entry_date`, `mood`, `tags`, etc.
+4. `EntryService.save_entry()` validates non-empty content, normalizes mood/tags, computes `word_count`.
+5. `EntryRepository.create()` or `.update()` runs parameterized SQL inside an atomic transaction.
+6. `EntryService` clears `active_draft` ONLY if it belonged to this same entry.
+7. Toast confirms save, and `state.navigate_back()` pops `/editor` and refreshes the origin tab.
+
+IMPORTANT COMPONENTS:
+- EditorView._load_initial_state: Loads draft, saved entry, or prompt context.
+- EditorView._status_label / _apply_mode_ui: Switches truthfully between Draft/Editing/Saved/Read modes.
+- EditorView._on_text_change / _schedule_autosave / _persist_draft / flush_draft: Draft safety.
+- EditorView._save_entry / _confirm_delete / _export_single_entry / handle_back: Core actions.
+
+CONNECTIONS:
+- Depends on: `asyncio`, `datetime`, `flet`, `models`, `AppState`, `EditorLaunchArgs`,
+  `ui.components`, `ui.theme`, `utils.dates`, and `utils.text`.
+- Used by: `AppRouter` (`src/ui/router.py`), `test_qa_pass01.py`, and `test_reading_view.py`.
+"""
 
 from __future__ import annotations
 
@@ -19,7 +54,7 @@ from ui.components.dialogs import (
     show_tag_picker_sheet,
 )
 from ui.theme import Colors, Fonts, Radii, Spacing, show_toast
-from utils.dates import format_date_chip, parse_iso_date, today_iso
+from utils.dates import extract_calendar_date, format_date_chip, parse_iso_date, today_iso
 from utils.text import count_words, format_word_count
 
 
@@ -34,9 +69,10 @@ class EditorView:
         self.page = page
         self.state = state
         self._file_picker = file_picker
+        # Local shorthand reference to `EntryService` to keep calls concise.
         self._svc = state.entry_service
 
-        # Working state
+        # Working editor state (kept in memory until Save or auto-draft writes to SQLite).
         self.entry_id: Optional[int] = None
         self.entry_date: str = launch_args.initial_date or today_iso()
         self.mood: Optional[str] = None
@@ -45,15 +81,20 @@ class EditorView:
         self.prompt_id: Optional[int] = launch_args.prompt_id
         self.prompt: Optional[WritingPrompt] = None
         self.read_mode: bool = False
+        # Snapshot tuple of `(date, title, content, mood, tags)` used to detect unsaved edits.
         self._initial_snapshot: tuple = ()
         self._dirty: bool = False
+        # True only when this editor session restored uncommitted text from `active_draft`.
+        # Prevents the top bar from falsely saying "Saved" before the user taps Save.
         self._resumed_draft: bool = False
+        # Background asyncio task handle for debounced auto-draft saving.
         self._draft_task: Optional[asyncio.Task] = None
         self._saved_once: bool = False
 
+        # Populate working state from draft, existing entry, or prompt link.
         self._load_initial_state(launch_args)
 
-        # Controls
+        # --- Top bar controls ---
         self._status_text = ft.Text(
             self._status_label(),
             font_family=Fonts.SANS_MEDIUM,
@@ -67,12 +108,14 @@ class EditorView:
             tooltip="Favorite",
             on_click=self._toggle_favorite,
         )
+        # ft.PopupMenuButton: Three-dot overflow menu for Reading/Edit toggle, Export, and Delete.
         self._menu_btn = ft.PopupMenuButton(
             icon=ft.Icons.MORE_VERT_ROUNDED,
             icon_color=Colors.TEXT_SECONDARY,
             items=self._build_menu_items(),
         )
 
+        # --- Date selector chip ---
         self._date_text = ft.Text(
             format_date_chip(self.entry_date),
             font_family=Fonts.SANS_MEDIUM,
@@ -98,6 +141,8 @@ class EditorView:
             on_click=self._open_date_picker,
         )
 
+        # --- Title & Body input fields (Edit Mode) ---
+        # `ft.NoInputBorder()` creates a clean borderless stationery look (replaces deprecated `InputBorder.NONE`).
         self._title_field = ft.TextField(
             value="",
             hint_text="Title (optional)",
@@ -117,6 +162,7 @@ class EditorView:
             on_change=self._on_text_change,
         )
 
+        # Honor the user's Settings choices for Editor typeface (Sans vs Serif) and size scale.
         editor_font = (
             Fonts.SERIF_REGULAR
             if state.settings.editor_font == "serif"
@@ -136,28 +182,34 @@ class EditorView:
                 font_family=editor_font,
                 size=editor_size,
                 color=Colors.TEXT_PRIMARY,
+                # Line-height multiplier (1.62×) is valid inside `ft.TextStyle`.
                 height=1.62,
             ),
             border=ft.NoInputBorder(),
             cursor_color=Colors.PRIMARY,
             multiline=True,
             min_lines=12,
+            # `max_lines=None` allows the editor to expand vertically without clipping long entries.
             max_lines=None,
             content_padding=ft.Padding.symmetric(vertical=6),
             on_change=self._on_text_change,
         )
 
-        # Prefill text fields
+        # Prefill text fields with loaded draft or saved entry data.
         self._title_field.value = self._loaded_title
         self._content_field.value = self._loaded_content
 
-        # Read-mode container (for comfortably viewing saved entries)
+        # --- Read-mode text controls (Reading View) ---
         self._read_title = ft.Text(
             "",
             font_family=Fonts.SERIF_SEMIBOLD,
             size=23,
             color=Colors.TEXT_PRIMARY,
         )
+        # IMPORTANT FLET FIX:
+        # Line spacing (`height=1.65`) MUST be inside `style=ft.TextStyle(...)`.
+        # Passing `height=1.65` directly on `ft.Text(...)` sets `LayoutControl.height`
+        # to 1.65 logical pixels, making the entire entry body invisible on Android!
         self._read_body = ft.Text(
             "",
             style=ft.TextStyle(
@@ -166,6 +218,7 @@ class EditorView:
                 color=Colors.TEXT_PRIMARY,
                 height=1.65,
             ),
+            # Lets users long-press and copy passages of their diary in Reading View.
             selectable=True,
         )
 
@@ -176,6 +229,7 @@ class EditorView:
             "Save",
             on_click=self._save_entry,
             height=42,
+            # Keep Save disabled until the body contains non-whitespace text.
             disabled=not bool(self._loaded_content.strip()),
         )
         self._edit_mode_btn = primary_button(
@@ -185,6 +239,7 @@ class EditorView:
             height=42,
         )
 
+        # Toggle visibility between `_edit_area` and `_read_area` depending on `self.read_mode`.
         self._edit_area = ft.Column(
             controls=[
                 self._title_field,
@@ -202,6 +257,8 @@ class EditorView:
             spacing=12,
         )
 
+        # `ft.ListView` gives its children unbounded vertical height so long entries scroll smoothly
+        # both in Reading View and above the Android soft keyboard in Edit Mode.
         self._scroll_body = ft.ListView(
             expand=True,
             spacing=14,
@@ -267,7 +324,9 @@ class EditorView:
             ),
         )
 
+        # Record the baseline snapshot AFTER filling fields so unchanged entries aren't flagged dirty.
         self._initial_snapshot = self._snapshot()
+        # A resumed draft IS dirty relative to the saved database, so reflect that truthfully right away.
         if self._resumed_draft:
             self._dirty = True
             self._status_text.value = self._status_label()
@@ -276,6 +335,7 @@ class EditorView:
         self._apply_mode_ui()
 
     def _load_initial_state(self, args: EditorLaunchArgs) -> None:
+        """Load initial editor fields from either `active_draft`, a saved `Entry`, or a prompt."""
         self._loaded_title = ""
         self._loaded_content = ""
 
@@ -289,6 +349,7 @@ class EditorView:
                 self.mood = draft.mood
                 self.tags = list(draft.tags)
                 self.prompt_id = draft.prompt_id
+                # Pull favorite state from the underlying saved entry when resuming edits to it.
                 if self.entry_id:
                     existing = self._svc.get_entry(self.entry_id)
                     if existing:
@@ -317,6 +378,7 @@ class EditorView:
             self.prompt = self._svc.get_prompt(args.prompt_id)
 
     def _build_menu_items(self) -> list[ft.PopupMenuItem]:
+        """Build the overflow menu items based on current mode and whether the entry is saved."""
         items: list[ft.PopupMenuItem] = [
             ft.PopupMenuItem(
                 icon=ft.Icons.EDIT_OUTLINED if self.read_mode else ft.Icons.MENU_BOOK_OUTLINED,
@@ -324,6 +386,7 @@ class EditorView:
                 on_click=lambda _: self._set_read_mode(not self.read_mode),
             ),
         ]
+        # Only show Export and Delete for entries that already exist in SQLite.
         if self.entry_id is not None:
             items.append(
                 ft.PopupMenuItem(
@@ -332,6 +395,7 @@ class EditorView:
                     on_click=self._export_single_entry,
                 )
             )
+            # Empty PopupMenuItem renders a thin divider line inside the menu.
             items.append(ft.PopupMenuItem())
             items.append(
                 ft.PopupMenuItem(
@@ -343,6 +407,7 @@ class EditorView:
         return items
 
     def _snapshot(self) -> tuple:
+        """Return an immutable snapshot of editable fields to compare against `_initial_snapshot`."""
         return (
             self.entry_date,
             (self._title_field.value or "").strip(),
@@ -352,6 +417,7 @@ class EditorView:
         )
 
     def _status_label(self) -> str:
+        """Build the truthful top-bar status + live word count string."""
         content = self._loaded_content
         if hasattr(self, "_content_field"):
             content = self._content_field.value or ""
@@ -367,6 +433,7 @@ class EditorView:
         return f"New page · {word_str}"
 
     def _apply_mode_ui(self) -> None:
+        """Synchronize visible widgets, read-view text, menu items, and bottom bar with `read_mode`."""
         self._edit_area.visible = not self.read_mode
         self._read_area.visible = self.read_mode
         self._date_chip.disabled = self.read_mode
@@ -428,6 +495,7 @@ class EditorView:
             )
 
     def _set_read_mode(self, enabled: bool) -> None:
+        """Toggle between serene Reading View and active Edit Mode."""
         if enabled and not (self._content_field.value or "").strip():
             return
         self.read_mode = enabled
@@ -436,6 +504,7 @@ class EditorView:
         self.page.update()
 
     def _refresh_prompt_box(self) -> None:
+        """Display or hide the subtle linked daily prompt quote above the title."""
         if not self.prompt:
             self._prompt_container.visible = False
             return
@@ -475,6 +544,7 @@ class EditorView:
         self.page.update()
 
     def _refresh_tags_and_mood(self) -> None:
+        """Sync the bottom-bar Mood chip and the inline list of attached tag/mood pills."""
         mood_opt = get_mood(self.mood)
         if mood_opt:
             self._mood_chip_host.content = ft.Container(
@@ -537,6 +607,7 @@ class EditorView:
         self._meta_tags_row.visible = bool(meta_items)
 
     def _on_text_change(self, _=None) -> None:
+        """Runs on every keystroke in Title or Body: updates dirty state, word count, and draft timer."""
         self._dirty = self._snapshot() != self._initial_snapshot
         has_text = bool((self._content_field.value or "").strip())
         self._save_btn.disabled = not has_text
@@ -545,11 +616,13 @@ class EditorView:
         self._schedule_autosave()
 
     def _schedule_autosave(self) -> None:
+        """Debounce auto-draft writes so SQLite isn't written on every single keystroke."""
         if self._draft_task and not self._draft_task.done():
             self._draft_task.cancel()
         self._draft_task = self.page.run_task(self._autosave_after_delay)
 
     async def _autosave_after_delay(self) -> None:
+        """Wait 1.2 seconds after typing pauses, then save the draft safely."""
         try:
             await asyncio.sleep(1.2)
             self._persist_draft()
@@ -557,12 +630,14 @@ class EditorView:
             pass
 
     def _has_any_text(self) -> bool:
+        """Return True if either Title or Body has non-whitespace characters."""
         return bool(
             (self._title_field.value or "").strip()
             or (self._content_field.value or "").strip()
         )
 
     def _has_unrelated_draft(self) -> bool:
+        """Detect whether `active_draft` currently holds unsaved work for a DIFFERENT entry."""
         if self._resumed_draft:
             return False
         existing = self._svc.get_active_draft()
@@ -571,6 +646,7 @@ class EditorView:
         return existing.entry_id != self.entry_id
 
     def _persist_draft(self, force: bool = False) -> bool:
+        """Write current edits to `active_draft`, refusing to silently clobber an unrelated draft."""
         if self.read_mode or not self._dirty:
             return False
         if not force and self._has_unrelated_draft():
@@ -594,6 +670,7 @@ class EditorView:
             self._persist_draft(force=False)
 
     def _open_date_picker(self, _=None) -> None:
+        """Open Flet's native Material `ft.DatePicker` to change or backdate `entry_date`."""
         if self.read_mode:
             return
         current = parse_iso_date(self.entry_date)
@@ -601,7 +678,9 @@ class EditorView:
         def on_change(e: ft.Event[ft.DatePicker]):
             val = e.control.value
             if val:
-                picked = val.date() if isinstance(val, datetime) else val
+                # Convert UTC-aware datetimes returned by Flet back to the local calendar date
+                # so picking Dec 29 in IST (UTC+05:30) stays Dec 29 instead of shifting to Dec 28.
+                picked = extract_calendar_date(val)
                 self.entry_date = picked.isoformat()
                 self._date_text.value = format_date_chip(self.entry_date)
                 self._dirty = self._snapshot() != self._initial_snapshot
@@ -609,8 +688,11 @@ class EditorView:
                 self._persist_draft()
                 self.page.update()
 
+        # Pass date-only objects (never UTC timestamps) so the picker highlights the exact day.
+        # `max(date.today(), current)` avoids crashes if opened on a future Calendar date.
         picker = ft.DatePicker(
             value=current,
+            current_date=date.today(),
             first_date=date(2000, 1, 1),
             last_date=max(date.today(), current),
             help_text="Choose entry date",
@@ -655,6 +737,7 @@ class EditorView:
         self.page.update()
 
     def _toggle_favorite(self, _=None) -> None:
+        """Toggle favorite star immediately in the UI (and directly in SQLite if already saved)."""
         self.is_favorite = not self.is_favorite
         self._fav_btn.icon = (
             ft.Icons.STAR_ROUNDED if self.is_favorite else ft.Icons.STAR_OUTLINE_ROUNDED
@@ -671,6 +754,7 @@ class EditorView:
         self.page.update()
 
     def _save_entry(self, _=None) -> None:
+        """Commit the entry to SQLite via `EntryService`, clear its draft, and return to origin."""
         if self._draft_task and not self._draft_task.done():
             self._draft_task.cancel()
         try:
@@ -745,7 +829,9 @@ class EditorView:
         """Called by top-bar Back and Android hardware/gesture Back."""
         if self._draft_task and not self._draft_task.done():
             self._draft_task.cancel()
+        # Save drafts even when only a title was entered (`_has_any_text()`).
         if self._dirty and self._has_any_text():
+            # Never silently overwrite an unrelated saved draft — ask the user first.
             if self._has_unrelated_draft():
                 def replace_and_back():
                     self._persist_draft(force=True)
@@ -766,5 +852,6 @@ class EditorView:
             self._persist_draft(force=True)
             show_toast(self.page, "Draft saved — resume anytime from Home")
         elif self._dirty and not self._has_unrelated_draft():
+            # If the user cleared all text on this draft, delete the empty draft cleanly.
             self._svc.discard_draft()
         self.state.navigate_back()
