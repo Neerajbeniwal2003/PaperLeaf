@@ -1,4 +1,21 @@
-"""Optional local offline PIN lock screen."""
+"""
+MODULE OVERVIEW:
+This file implements the optional offline passcode lock screen shown when the user
+has enabled PIN protection in Settings.
+
+WHAT THIS FILE DOES:
+1. Displays a centered calm lock emblem, Paperleaf wordmark, numeric PIN input, and Unlock button.
+2. Verifies the typed PIN against the salted PBKDF2-HMAC-SHA256 hash stored in `AppSettings`.
+3. Marks `state.unlocked = True` and invokes `on_unlocked()` when the PIN matches.
+
+IMPORTANT COMPONENTS:
+- LockView.reset: Clears any prior input and error text before displaying the lock screen.
+- LockView._attempt_unlock: Checks the entered passcode via `LockService.verify_pin()`.
+
+CONNECTIONS:
+- Depends on: `flet`, `LockService`, `AppState`, `primary_button`, `ui.theme`.
+- Used by: `AppRouter` (`src/ui/router.py`).
+"""
 
 from __future__ import annotations
 
@@ -16,8 +33,10 @@ class LockView:
     def __init__(self, page: ft.Page, state: AppState, on_unlocked: Callable[[], None]) -> None:
         self.page = page
         self.state = state
+        # Callback provided by `AppRouter` to reveal the previously active tab on success.
         self._on_unlocked = on_unlocked
 
+        # ft.TextField configured for masked numeric passcode entry.
         self._pin_field = ft.TextField(
             hint_text="Enter passcode",
             password=True,
@@ -38,8 +57,10 @@ class LockView:
                 color=Colors.TEXT_PRIMARY,
                 letter_spacing=6,
             ),
+            # Pressing the keyboard Done/Enter key also submits the passcode.
             on_submit=self._attempt_unlock,
         )
+        # Hidden error label revealed only when an incorrect PIN is submitted.
         self._error = ft.Text(
             "",
             font_family=Fonts.SANS_MEDIUM,
@@ -48,6 +69,8 @@ class LockView:
             visible=False,
         )
 
+        # ft.SafeArea: Adds automatic padding so content never hides behind notches,
+        # status bars, or Android's bottom gesture bar.
         self.root = ft.SafeArea(
             expand=True,
             content=ft.Container(
@@ -94,10 +117,12 @@ class LockView:
         )
 
     def reset(self) -> None:
+        """Clear previous passcode input and error feedback when showing the lock screen."""
         self._pin_field.value = ""
         self._error.visible = False
 
     def _attempt_unlock(self, _=None) -> None:
+        """Verify the entered passcode against the salted hash in `AppSettings`."""
         s = self.state.settings
         if LockService.verify_pin(self._pin_field.value or "", s.pin_hash, s.pin_salt):
             self._error.visible = False

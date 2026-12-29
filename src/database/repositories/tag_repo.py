@@ -1,4 +1,19 @@
-"""Repository for tags and usage counts."""
+"""
+MODULE OVERVIEW:
+This file queries tags and calculates how many diary entries use each tag.
+
+WHAT THIS FILE DOES:
+1. Lists all tags ordered by most frequently used, then alphabetically.
+2. Returns the total count of unique tags for Settings storage stats.
+
+IMPORTANT COMPONENTS:
+- TagRepository.list_all_with_counts: Returns `list[Tag]` with `entry_count`.
+- TagRepository.count: Returns total integer tag count.
+
+CONNECTIONS:
+- Depends on: `DatabaseManager`, `Tag` (`models/tag.py`).
+- Used by: `EntryService` and `SettingsService`.
+"""
 
 from __future__ import annotations
 
@@ -11,7 +26,9 @@ class TagRepository:
         self._db = db
 
     def list_all_with_counts(self) -> list[Tag]:
+        """Return every tag along with the number of diary entries linked to it."""
         with self._db.read() as conn:
+            # LEFT JOIN + GROUP BY + COUNT computes how many entries reference each tag.
             rows = conn.execute(
                 """
                 SELECT
@@ -38,6 +55,7 @@ class TagRepository:
         ]
 
     def count(self) -> int:
+        """Return total number of rows in the `tags` table."""
         with self._db.read() as conn:
             row = conn.execute("SELECT COUNT(*) AS cnt FROM tags").fetchone()
         return int(row["cnt"]) if row else 0

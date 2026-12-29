@@ -1,4 +1,25 @@
-"""Screen 1: Home — Peaceful daily landing screen."""
+"""
+MODULE OVERVIEW:
+This file implements Screen 1 (Home) — Paperleaf's calm daily landing screen.
+
+WHAT THIS FILE DOES:
+1. Shows a time-aware serif greeting (using optional `display_name`) and today's date.
+2. Shows a Draft Recovery banner ONLY when an uncommitted draft exists, clearly showing
+   whether it is a new draft or unsaved edits to an existing entry (plus its word count).
+3. Displays the shuffleable daily writing prompt card.
+4. Shows calm monthly totals (entries, words, unique days written).
+5. Lists the 3 most recent entries (or a warm empty state for brand-new journals).
+
+IMPORTANT COMPONENTS:
+- HomeView.refresh: Reloads greeting, draft banner, prompt, stats, and recent entries.
+- HomeView._build_draft_banner: Renders the tappable Resume Draft banner + discard `×`.
+- HomeView._shuffle_prompt / _write_from_prompt / _open_entry: Navigation and prompt actions.
+
+CONNECTIONS:
+- Depends on: `flet`, `models`, `AppState`, `EditorLaunchArgs`, `ui.components`, `ui.theme`,
+  `utils.dates`, and `utils.text`.
+- Used by: `AppRouter` (`src/ui/router.py`).
+"""
 
 from __future__ import annotations
 
@@ -20,7 +41,10 @@ class HomeView:
     def __init__(self, page: ft.Page, state: AppState) -> None:
         self.page = page
         self.state = state
+        # Load today's stable offline prompt once when the view is constructed.
         self._current_prompt: Optional[WritingPrompt] = state.entry_service.get_daily_prompt()
+        # ft.ListView: Vertically scrollable list container with efficient lazy rendering.
+        # Extra bottom padding (`96`) ensures content scrolls cleanly above the floating Write button.
         self._body_list = ft.ListView(
             expand=True,
             spacing=Spacing.XL,
@@ -31,13 +55,16 @@ class HomeView:
                 bottom=96,
             ),
         )
+        # Wrap only the body inside `ft.SafeArea` (not the bottom `NavigationBar`).
         self.root = ft.SafeArea(content=self._body_list, expand=True)
 
     def refresh(self) -> None:
+        """Query fresh data from `EntryService` and rebuild the Home screen controls."""
         svc = self.state.entry_service
         settings = self.state.settings
         today = today_iso()
 
+        # Greeting header (Lora serif heading + muted date subtitle).
         header = ft.Column(
             controls=[
                 ft.Text(
@@ -58,12 +85,12 @@ class HomeView:
 
         controls: list[ft.Control] = [header]
 
-        # Draft recovery banner (only shown when an uncommitted draft exists)
+        # Draft recovery banner (only visible when an uncommitted draft exists in SQLite).
         draft: Optional[Draft] = svc.get_active_draft()
         if draft is not None:
             controls.append(self._build_draft_banner(draft))
 
-        # Daily prompt card
+        # Daily prompt card.
         if self._current_prompt is None:
             self._current_prompt = svc.get_daily_prompt()
         if self._current_prompt is not None:
@@ -75,7 +102,7 @@ class HomeView:
                 )
             )
 
-        # Monthly calm stats strip
+        # Monthly calm stats strip (queried using SQL aggregates — fast even for huge journals).
         stats = svc.get_month_stats()
         stats_row = ft.Row(
             controls=[
@@ -95,7 +122,7 @@ class HomeView:
             )
         )
 
-        # Recent entries or calm empty state
+        # Recent entries section (up to 3 latest saved pages) or warm first-launch empty state.
         recent: list[Entry] = svc.list_recent(limit=3)
         if recent:
             entry_cards = [
@@ -108,6 +135,7 @@ class HomeView:
                         section_header(
                             "Recent Entries",
                             action_label="See all",
+                            # Tab index 1 switches directly to History.
                             on_action=lambda: self.state.switch_tab(1),
                         ),
                         ft.Column(controls=entry_cards, spacing=Spacing.MD),
@@ -129,8 +157,11 @@ class HomeView:
         self._body_list.controls = controls
 
     def _build_draft_banner(self, draft: Draft) -> ft.Container:
+        """Render the warm-bordered banner letting users resume or discard an uncommitted draft."""
         label = draft.title.strip() if draft.title and draft.title.strip() else "Unfinished entry"
+        # Use the single shared word-count helper so banner matches the Editor exactly.
         draft_words = format_word_count(count_words(draft.content))
+        # Distinguish unsaved edits to an existing entry from a brand-new draft.
         heading = (
             f"Resume unsaved edits · {draft_words}"
             if draft.entry_id is not None
@@ -187,6 +218,7 @@ class HomeView:
         )
 
     def _confirm_discard_draft(self, _=None) -> None:
+        """Ask for confirmation before permanently removing an uncommitted draft."""
         show_confirm_dialog(
             self.page,
             title="Discard draft?",
@@ -197,22 +229,26 @@ class HomeView:
         )
 
     def _discard_draft(self) -> None:
+        """Delete only `active_draft` (leaves saved entries untouched) and refresh Home."""
         self.state.entry_service.discard_draft()
         self.refresh()
         self.page.update()
 
     def _shuffle_prompt(self) -> None:
+        """Pick a different random prompt and redraw Home."""
         exclude = self._current_prompt.id if self._current_prompt else None
         self._current_prompt = self.state.entry_service.shuffle_prompt(exclude_id=exclude)
         self.refresh()
         self.page.update()
 
     def _write_from_prompt(self, prompt: WritingPrompt) -> None:
+        """Open a fresh Editor page pre-linked to the displayed daily prompt."""
         self.state.open_editor(
             EditorLaunchArgs(initial_date=today_iso(), prompt_id=prompt.id)
         )
 
     def _open_entry(self, entry: Entry) -> None:
+        """Open an existing saved entry in calm Reading View."""
         self.state.open_editor(
             EditorLaunchArgs(entry_id=entry.id, start_in_read_mode=True)
         )

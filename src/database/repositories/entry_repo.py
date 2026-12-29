@@ -1,4 +1,26 @@
-"""Repository for diary entry CRUD, search, filtering, stats, and calendar."""
+"""
+MODULE OVERVIEW:
+This file is the primary SQL repository for diary entries. Every SQL query that
+creates, reads, updates, deletes, searches, filters, counts, or summarizes entries
+lives here.
+
+WHAT THIS FILE DOES:
+1. Inserts, updates, favorites, and deletes diary entries (and cleans up unused orphan tags).
+2. Loads entries hydrated with their linked prompt quote (`LEFT JOIN`) and attached tags.
+3. Powers History search and multi-facet filtering (mood, favorite, tag, literal `%`/`_` escaping).
+4. Computes Home monthly statistics and lightweight Calendar day summaries in SQL.
+5. Detects duplicate entries during backup merges (`exists_duplicate`).
+
+IMPORTANT COMPONENTS:
+- create / update / set_favorite / delete / delete_all: Write operations inside transactions.
+- get_by_id / list_recent / list_filtered / count_filtered / list_by_date / list_all: Queries.
+- get_month_stats / get_calendar_summaries / get_totals: Aggregate SQL queries.
+- _sync_tags / _hydrate_rows / _fetch_tags_map / _row_to_entry: Internal mapping helpers.
+
+CONNECTIONS:
+- Depends on: `DatabaseManager`, `models.entry`, `utils.dates`, and `utils.text`.
+- Used by: `EntryService`, `SettingsService`, and `BackupService`.
+"""
 
 from __future__ import annotations
 
@@ -13,15 +35,21 @@ from utils.text import deduplicate_tags, normalize_tag
 
 class EntryRepository:
     def __init__(self, db: DatabaseManager) -> None:
+        # Store the shared `DatabaseManager` so every method uses the same locked connection.
         self._db = db
 
     def create(self, entry: Entry) -> Entry:
+        """Insert a new diary entry plus its tags and return the saved `Entry`."""
         now = utc_now_iso()
+        # Preserve incoming timestamps when restoring backups; otherwise stamp current UTC time.
         entry.created_at = entry.created_at or now
         entry.updated_at = entry.updated_at or now
+        # Store blank/whitespace-only titles as SQL `NULL` rather than empty strings.
         clean_title = entry.title.strip() if entry.title and entry.title.strip() else None
 
+        # Atomic transaction ensures both the entry row and its tag links succeed together.
         with self._db.transaction() as conn:
+            # `?` placeholders pass values separately from SQL text to prevent SQL injection.
             cur = conn.execute(
                 """
                 INSERT INTO entries (
@@ -37,17 +65,22 @@ class EntryRepository:
                     entry.content,
                     entry.mood,
                     entry.word_count,
+                    # SQLite has no native BOOLEAN column type; store 1 (True) or 0 (False).
                     1 if entry.is_favorite else 0,
                     entry.prompt_id,
                     entry.created_at,
                     entry.updated_at,
                 ),
             )
+            # `cur.lastrowid` gives the auto-incremented primary key assigned by SQLite.
             entry_id = int(cur.lastrowid)
+            # Insert/link tags inside the same transaction.
             self._sync_tags(conn, entry_id, entry.tags, now)
+        # Re-read the hydrated entry (including `id`, `tags`, and optional `prompt_text`).
         return self.get_by_id(entry_id)  # type: ignore[return-value]
 
     def update(self, entry: Entry) -> Entry:
+        """Update an existing entry row and synchronize its attached tags."""
         if entry.id is None:
             raise ValueError("Cannot update entry without an id")
         now = utc_now_iso()
@@ -79,10 +112,12 @@ class EntryRepository:
                     entry.id,
                 ),
             )
+            # Replace old entry-tag associations and prune any tags left unused.
             self._sync_tags(conn, entry.id, entry.tags, now)
         return self.get_by_id(entry.id)  # type: ignore[return-value]
 
     def set_favorite(self, entry_id: int, is_favorite: bool) -> None:
+        """Toggle only the favorite flag without touching body text or tags."""
         with self._db.transaction() as conn:
             conn.execute(
                 "UPDATE entries SET is_favorite = ?, updated_at = ? WHERE id = ?",
@@ -90,13 +125,16 @@ class EntryRepository:
             )
 
     def delete(self, entry_id: int) -> None:
+        """Delete one entry (`entry_tags` cascade automatically) and remove orphaned tags."""
         with self._db.transaction() as conn:
             conn.execute("DELETE FROM entries WHERE id = ?", (entry_id,))
+            # Clean up tags that are no longer referenced by any remaining entry.
             conn.execute(
                 "DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM entry_tags)"
             )
 
     def delete_all(self) -> None:
+        """Wipe all entries, tags, associations, and any uncommitted draft."""
         with self._db.transaction() as conn:
             conn.execute("DELETE FROM entry_tags")
             conn.execute("DELETE FROM entries")
@@ -104,7 +142,9 @@ class EntryRepository:
             conn.execute("DELETE FROM active_draft")
 
     def get_by_id(self, entry_id: int) -> Optional[Entry]:
+        """Fetch one entry by primary key, including its prompt quote and tags."""
         with self._db.read() as conn:
+            # LEFT JOIN keeps the entry even when `prompt_id` is NULL.
             row = conn.execute(
                 """
                 SELECT e.*, wp.text AS prompt_text
@@ -116,11 +156,14 @@ class EntryRepository:
             ).fetchone()
             if not row:
                 return None
+            # Look up attached tag display names using the helper.
             tags = self._fetch_tags_map(conn, [entry_id]).get(entry_id, [])
             return self._row_to_entry(row, tags)
 
     def list_recent(self, limit: int = 3) -> list[Entry]:
+        """Return the most recent diary entries for the Home screen."""
         with self._db.read() as conn:
+            # Order by diary day first, then creation time, then ID as a deterministic tie-breaker.
             rows = conn.execute(
                 """
                 SELECT e.*, wp.text AS prompt_text
@@ -134,6 +177,8 @@ class EntryRepository:
             return self._hydrate_rows(conn, rows)
 
     def list_filtered(self, entry_filter: EntryFilter) -> list[Entry]:
+        """Return paginated entries matching search text, mood, favorite, and tag filters."""
+        # Collect SQL WHERE conditions dynamically alongside their bound parameter values.
         clauses: list[str] = []
         params: list[object] = []
 
@@ -145,6 +190,7 @@ class EntryRepository:
             clauses.append("e.is_favorite = 1")
 
         if entry_filter.tag_name:
+            # `EXISTS (...)` avoids duplicating entry rows when an entry has multiple tags.
             clauses.append(
                 """
                 EXISTS (
@@ -158,8 +204,10 @@ class EntryRepository:
 
         query = (entry_filter.search_query or "").strip()
         if query:
+            # Escape SQL LIKE wildcards (`\`, `%`, `_`) so searching "100%" matches literally.
             escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             like = f"%{escaped}%"
+            # `COLLATE NOCASE` makes matching case-insensitive; `COALESCE` turns NULL title into ''.
             clauses.append(
                 """
                 (
@@ -177,9 +225,11 @@ class EntryRepository:
                 )
                 """
             )
+            # Four `?` placeholders require four bound copies of `like`.
             params.extend([like, like, like, like])
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        # Whitelist sort direction strictly ("ASC" or "DESC") — never interpolate raw user input.
         order = "ASC" if entry_filter.sort_order == "oldest" else "DESC"
 
         sql = f"""
@@ -197,6 +247,7 @@ class EntryRepository:
             return self._hydrate_rows(conn, rows)
 
     def count_filtered(self, entry_filter: EntryFilter) -> int:
+        """Return total number of entries matching filters (used for 'Load more' count)."""
         clauses: list[str] = []
         params: list[object] = []
 
@@ -250,6 +301,7 @@ class EntryRepository:
             return int(row["cnt"]) if row else 0
 
     def list_by_date(self, entry_date: str) -> list[Entry]:
+        """Return all entries written on a specific local YYYY-MM-DD date."""
         with self._db.read() as conn:
             rows = conn.execute(
                 """
@@ -264,6 +316,7 @@ class EntryRepository:
             return self._hydrate_rows(conn, rows)
 
     def list_all(self, ascending: bool = True) -> list[Entry]:
+        """Return every entry in the database (used by JSON/Markdown backup exports)."""
         order = "ASC" if ascending else "DESC"
         with self._db.read() as conn:
             rows = conn.execute(
@@ -277,8 +330,11 @@ class EntryRepository:
             return self._hydrate_rows(conn, rows)
 
     def get_month_stats(self, year: int, month: int) -> MonthStats:
+        """Compute entry count, total words, and unique days written for one month."""
+        # Inclusive YYYY-MM-DD range, e.g. ("2026-12-01", "2026-12-31").
         start_iso, end_iso = month_bounds(year, month)
         with self._db.read() as conn:
+            # SQLite aggregates compute totals directly without loading full diary bodies.
             row = conn.execute(
                 """
                 SELECT
@@ -299,8 +355,10 @@ class EntryRepository:
         )
 
     def get_calendar_summaries(self, year: int, month: int) -> dict[str, CalendarDaySummary]:
+        """Return `{iso_date: CalendarDaySummary}` for drawing dots on the Calendar grid."""
         start_iso, end_iso = month_bounds(year, month)
         with self._db.read() as conn:
+            # Subquery picks the most recently added mood on days with multiple entries.
             rows = conn.execute(
                 """
                 SELECT
@@ -319,6 +377,7 @@ class EntryRepository:
                 """,
                 (start_iso, end_iso),
             ).fetchall()
+        # Dictionary comprehension keys summaries by date string for O(1) lookup per cell.
         return {
             row["entry_date"]: CalendarDaySummary(
                 entry_date=row["entry_date"],
@@ -337,6 +396,7 @@ class EntryRepository:
         return (int(row["cnt"]), int(row["words"])) if row else (0, 0)
 
     def exists_duplicate(self, entry_date: str, title: Optional[str], content: str, created_at: str) -> bool:
+        """Check whether an identical entry already exists (prevents duplicates on backup merge)."""
         clean_title = title.strip() if title and title.strip() else None
         with self._db.read() as conn:
             row = conn.execute(
@@ -359,12 +419,15 @@ class EntryRepository:
         raw_tags: list[str],
         now_iso: str,
     ) -> None:
+        """Replace an entry's tag associations and delete any tags no longer used."""
+        # Start fresh by clearing previous links for this entry.
         conn.execute("DELETE FROM entry_tags WHERE entry_id = ?", (entry_id,))
         clean_tags = deduplicate_tags(raw_tags)
         for display in clean_tags:
             key, display_name = normalize_tag(display)
             if not key:
                 continue
+            # Create the tag only if its lowercase key doesn't already exist.
             conn.execute(
                 """
                 INSERT INTO tags (name, display_name, created_at)
@@ -379,12 +442,13 @@ class EntryRepository:
                     "INSERT OR IGNORE INTO entry_tags (entry_id, tag_id) VALUES (?, ?)",
                     (entry_id, int(tag_row["id"])),
                 )
-        # Clean up orphaned tags so filter lists stay tidy
+        # Clean up orphaned tags so filter lists stay tidy.
         conn.execute(
             "DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM entry_tags)"
         )
 
     def _hydrate_rows(self, conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[Entry]:
+        """Batch-load tags for a list of entry rows (avoids N+1 SQL queries)."""
         if not rows:
             return []
         ids = [int(r["id"]) for r in rows]
@@ -393,8 +457,10 @@ class EntryRepository:
 
     @staticmethod
     def _fetch_tags_map(conn: sqlite3.Connection, entry_ids: list[int]) -> dict[int, list[str]]:
+        """Fetch all tag display names for multiple entries in a single SQL query."""
         if not entry_ids:
             return {}
+        # Build "?,?,?" matching the number of entry IDs safely (values still bound via params).
         placeholders = ",".join("?" for _ in entry_ids)
         rows = conn.execute(
             f"""
@@ -406,13 +472,16 @@ class EntryRepository:
             """,
             entry_ids,
         ).fetchall()
+        # Group tag names into a dictionary keyed by `entry_id`.
         result: dict[int, list[str]] = {}
         for row in rows:
+            # `setdefault` creates an empty list the first time an entry_id is seen.
             result.setdefault(int(row["entry_id"]), []).append(row["display_name"])
         return result
 
     @staticmethod
     def _row_to_entry(row: sqlite3.Row, tags: list[str]) -> Entry:
+        """Convert a SQLite row + tag list into an `Entry` dataclass."""
         return Entry(
             id=int(row["id"]),
             entry_date=row["entry_date"],

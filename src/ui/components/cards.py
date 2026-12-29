@@ -1,4 +1,24 @@
-"""Paper-inspired card components: CozyCard, EntryCard, PromptCard, StatPill."""
+"""
+MODULE OVERVIEW:
+This file builds Paperleaf's paper-inspired card components used across Home,
+History, Calendar, and Settings.
+
+WHAT THIS FILE DOES:
+1. Provides `cozy_card()` as the base ivory container with hairline border and warm shadow.
+2. Provides `entry_card()` to preview one saved diary entry (date badge, title, snippet,
+   favorite star, mood/tags, or consistent word count via `format_word_count`).
+3. Provides `stat_pill()` for the Home monthly overview numbers.
+4. Provides `prompt_card()` with a caramel left accent bar, shuffle button, and write action.
+5. Provides `section_header()` for uppercase tracked labels with optional trailing link.
+
+IMPORTANT COMPONENTS:
+- cozy_card / entry_card / stat_pill / prompt_card / section_header.
+
+CONNECTIONS:
+- Depends on: `flet`, `models` (`Entry`, `WritingPrompt`), `ui.components.chips`,
+  `ui.theme`, `utils.dates`, and `utils.text`.
+- Used by: `HomeView`, `HistoryView`, `CalendarView`, `SettingsView`, and `test_reading_view.py`.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +42,8 @@ def cozy_card(
     with_shadow: bool = True,
 ) -> ft.Container:
     """Base warm ivory card with subtle hairline border and soft shadow."""
+    # ft.Container is used instead of `ft.Card` so we have exact control over the
+    # 1px warm border, custom corner radius, and soft walnut-tinted drop shadow.
     return ft.Container(
         content=content,
         bgcolor=bgcolor,
@@ -41,6 +63,7 @@ def entry_card(
     snippet_chars: int = 110,
 ) -> ft.Container:
     """Paper-inspired diary entry preview card."""
+    # Top row: entry title (expands to fill space) + optional favorite star icon.
     title_row_controls: list[ft.Control] = [
         ft.Text(
             entry.display_title,
@@ -48,11 +71,13 @@ def entry_card(
             size=16.5,
             color=Colors.TEXT_PRIMARY,
             max_lines=1,
+            # Adds "…" at the end if the title is wider than one line.
             overflow=ft.TextOverflow.ELLIPSIS,
             expand=True,
         )
     ]
     if entry.is_favorite:
+        # ft.Icon draws a Material vector glyph (here a rounded star).
         title_row_controls.append(
             ft.Icon(ft.Icons.STAR_ROUNDED, size=17, color=Colors.SECONDARY)
         )
@@ -68,6 +93,9 @@ def entry_card(
 
     snippet = make_snippet(entry.content, title=entry.title, max_chars=snippet_chars)
     if snippet:
+        # IMPORTANT FLET GOTCHA:
+        # Always set line spacing via `style=ft.TextStyle(height=1.42)`, NOT `ft.Text(height=1.42)`.
+        # On `ft.Text`, `height=` sets a fixed pixel box height (which would squash text to 1.42 px!).
         body_controls.append(
             ft.Text(
                 snippet,
@@ -82,6 +110,7 @@ def entry_card(
             )
         )
 
+    # Bottom metadata row: mood pill, up to 2 tags, "+N" overflow, or word count fallback.
     meta_controls: list[ft.Control] = []
     pill = mood_pill(entry.mood, compact=True)
     if pill:
@@ -97,6 +126,7 @@ def entry_card(
                 color=Colors.TEXT_MUTED,
             )
         )
+    # Show formatted word count when the entry has neither a mood nor tags.
     if not meta_controls:
         meta_controls.append(
             ft.Text(
@@ -111,14 +141,17 @@ def entry_card(
         ft.Row(
             controls=meta_controls,
             spacing=6,
+            # `wrap=True` moves extra pills onto a second line on narrow Android screens.
             wrap=True,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
     )
 
+    # ft.Column stacks title, snippet, and metadata vertically.
     text_column = ft.Column(controls=body_controls, spacing=6, expand=True)
 
     if show_date_badge:
+        # Tear-off calendar badge showing day number above weekday abbreviation ("28 / MON").
         date_badge = ft.Container(
             content=ft.Column(
                 controls=[
@@ -155,6 +188,7 @@ def entry_card(
     return cozy_card(
         content=inner,
         padding=ft.Padding.symmetric(horizontal=14, vertical=14),
+        # Lambda adapts Flet's click event `(e)` into our simpler callback `on_tap(entry)`.
         on_click=lambda _: on_tap(entry),
     )
 
@@ -184,6 +218,7 @@ def stat_pill(value: str, label: str) -> ft.Container:
         border=ft.Border.all(1, Colors.BORDER_SUBTLE),
         border_radius=Radii.CARD,
         padding=ft.Padding.symmetric(horizontal=10, vertical=13),
+        # `expand=True` lets all 3 pills share the Row width equally.
         expand=True,
     )
 
@@ -197,6 +232,7 @@ def prompt_card(
     return ft.Container(
         content=ft.Row(
             controls=[
+                # Thin vertical caramel bar along the left edge (works because `intrinsic_height=True`).
                 ft.Container(
                     width=3.5,
                     bgcolor=Colors.SECONDARY,
@@ -223,6 +259,7 @@ def prompt_card(
                                     ],
                                     spacing=5,
                                 ),
+                                # ft.IconButton: Compact tappable icon with tooltip and ripple.
                                 ft.IconButton(
                                     icon=ft.Icons.REFRESH_ROUNDED,
                                     icon_size=18,
@@ -237,6 +274,7 @@ def prompt_card(
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                             vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         ),
+                        # Line spacing placed inside `ft.TextStyle(height=1.45)` (not `ft.Text.height`).
                         ft.Text(
                             f"“{prompt.text}”",
                             style=ft.TextStyle(
@@ -275,6 +313,7 @@ def prompt_card(
             ],
             spacing=12,
             vertical_alignment=ft.CrossAxisAlignment.START,
+            # `intrinsic_height=True` stretches the vertical accent bar to match the Column's height.
             intrinsic_height=True,
         ),
         bgcolor=Colors.SURFACE_MUTED,
@@ -289,6 +328,7 @@ def section_header(
     action_label: Optional[str] = None,
     on_action: Optional[Callable] = None,
 ) -> ft.Row:
+    """Render an uppercase section heading with an optional trailing action link."""
     controls: list[ft.Control] = [
         ft.Text(
             title.upper(),

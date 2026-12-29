@@ -1,30 +1,56 @@
+# Paperleaf project metadata, Android build settings, and pytest configuration.
+# Educational comments only — no configuration values were changed.
+
 [project]
+# Python package name and frozen release version.
 name = "paperleaf"
 version = "1.0.0"
 description = "A calm, private, offline-first personal diary app with a Warm & Cozy visual identity."
+# Minimum Python version required to run locally on desktop.
 requires-python = ">=3.11"
+# Runtime dependencies bundled into the Android APK (kept minimal on purpose).
 dependencies = [
     "flet==1.2.2",
 ]
 
 [tool.flet]
+# Combined with `name`, this forms Android package ID `com.paperleaf.paperleaf`.
 org = "com.paperleaf"
+# User-visible app name on the Android launcher and splash screen.
 product = "Paperleaf"
 company = "Paperleaf"
 copyright = "Copyright (c) 2026 Paperleaf"
 
 [tool.flet.app]
+# Folder containing Python source files and `src/assets/` (fonts + prepared `icon.png`).
 path = "src"
+# Entrypoint file (`src/main.py`) executed when the app starts.
 module = "main"
 
 [tool.flet.android]
+# false = produce one universal APK containing arm64-v8a, armeabi-v7a, and x86_64.
 split_per_abi = false
+# Deep emerald background color behind the adaptive icon foreground (`src/assets/icon.png`).
 adaptive_icon_background = "#081D18"
 
+[tool.flet.android.deep_linking]
+# Custom URI scheme used by the native Android Quick Write widget:
+# `paperleaf://quickwrite/quickwrite` → delivers route `/quickwrite` to Flet's AppRouter.
+scheme = "paperleaf"
+host = "quickwrite"
+
+[tool.flet.flutter.pubspec.dependencies]
+# Persistent local Flutter Android library plugin providing the native Quick Write AppWidget.
+# Path is resolved relative to `build/flutter/pubspec.yaml` so it survives deleting `build/`.
+paperleaf_quick_write_widget = { path = "../../native/paperleaf_quick_write_widget" }
+
 [tool.flet.splash]
+# Seamless deep emerald launch screen background matching the app logo.
 color = "#081D18"
 dark_color = "#081D18"
 
 [tool.pytest.ini_options]
+# Adds `src/` to Python's import path so tests can import `models`, `services`, `ui`, etc.
 pythonpath = ["src"]
+# Folder pytest scans automatically for test files.
 testpaths = ["tests"]

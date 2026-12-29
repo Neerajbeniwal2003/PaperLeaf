@@ -1,4 +1,26 @@
-"""Screen 4: Calendar — Visual memory map grouped by month."""
+"""
+MODULE OVERVIEW:
+This file implements Screen 4 (Calendar) — an interactive monthly calendar view that
+shows which days have diary entries (with mood-colored dots) and displays entries
+for whichever date the user taps.
+
+WHAT THIS FILE DOES:
+1. Renders month navigation arrows (`‹`, `›`) and a "Today" jump pill.
+2. Builds a 7-column calendar grid honoring the user's Monday/Sunday start-of-week setting.
+3. Fetches lightweight `CalendarDaySummary` aggregates for the visible month only.
+4. Lists all entries written on the selected date below the grid, with a quick `+` button
+   to write a new entry pre-dated to that day.
+
+IMPORTANT COMPONENTS:
+- CalendarView.refresh: Fetches monthly summaries + selected day entries and rebuilds the view.
+- CalendarView._change_month / _jump_today / _select_date: Month and date selection handlers.
+- CalendarView._write_for_date / _open_entry: Opens `EditorView` via `AppState` callbacks.
+
+CONNECTIONS:
+- Depends on: `flet`, `models`, `AppState`, `EditorLaunchArgs`, `ui.components`, `ui.theme`,
+  and `utils.dates`.
+- Used by: `AppRouter` (`src/ui/router.py`).
+"""
 
 from __future__ import annotations
 
@@ -25,6 +47,7 @@ class CalendarView:
     def __init__(self, page: ft.Page, state: AppState) -> None:
         self.page = page
         self.state = state
+        # Default both the visible month and the selected day to today.
         today = date.today()
         self._year: int = today.year
         self._month: int = today.month
@@ -43,6 +66,7 @@ class CalendarView:
         self.root = ft.SafeArea(content=self._body_list, expand=True)
 
     def refresh(self) -> None:
+        """Query the visible month's dot summaries and the selected date's full entries."""
         svc = self.state.entry_service
         summaries: dict[str, CalendarDaySummary] = svc.get_calendar_summaries(
             self._year, self._month
@@ -52,7 +76,7 @@ class CalendarView:
         week_start = self.state.settings.week_start
         today = date.today()
 
-        # Month header row
+        # Month header row: previous arrow, centered month/year title, next arrow, "Today" button.
         month_header = ft.Row(
             controls=[
                 ft.IconButton(
@@ -93,7 +117,7 @@ class CalendarView:
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
-        # Weekday header row
+        # Weekday header row (7 equal columns via `expand=True`).
         weekday_row = ft.Row(
             controls=[
                 ft.Container(
@@ -112,7 +136,7 @@ class CalendarView:
             spacing=2,
         )
 
-        # Day grid rows
+        # Build week rows from the 2D calendar grid (`None` represents blank padding days).
         weeks = build_month_grid(self._year, self._month, week_start)
         grid_rows: list[ft.Control] = [weekday_row]
 
@@ -120,6 +144,7 @@ class CalendarView:
             cells: list[ft.Control] = []
             for cell_date in week:
                 if cell_date is None:
+                    # Empty spacer cell keeps the remaining days aligned under the right weekday column.
                     cells.append(ft.Container(expand=True, height=46))
                     continue
 
@@ -128,6 +153,7 @@ class CalendarView:
                 is_selected = cell_date == self._selected_date
                 is_today = cell_date == today
 
+                # Choose dot tint: ivory on the selected cocoa circle, mood color (or caramel) otherwise.
                 dot_color = None
                 if summary is not None:
                     mood_opt = get_mood(summary.primary_mood)
@@ -136,6 +162,7 @@ class CalendarView:
                     else:
                         dot_color = mood_opt.color if mood_opt else Colors.SECONDARY
 
+                # Show up to 3 small dots indicating multiple entries on the same day.
                 dots: list[ft.Control] = []
                 if summary is not None and dot_color:
                     dot_count = min(summary.entry_count, 3)
@@ -178,6 +205,7 @@ class CalendarView:
                         horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
                     bgcolor=Colors.PRIMARY if is_selected else Colors.SURFACE_CARD,
+                    # Delicate hairline ring highlights today's date when another day is selected.
                     border=(
                         ft.Border.all(1.2, Colors.PRIMARY)
                         if (is_today and not is_selected)
@@ -187,6 +215,7 @@ class CalendarView:
                     height=46,
                     expand=True,
                     ink=True,
+                    # Default parameter `d=cell_date` captures THIS cell's exact date in the lambda.
                     on_click=lambda _, d=cell_date: self._select_date(d),
                 )
                 cells.append(cell)
@@ -197,7 +226,7 @@ class CalendarView:
             padding=ft.Padding.symmetric(horizontal=10, vertical=12),
         )
 
-        # Selected day header & entries
+        # Selected day header + quick "+" button to write an entry for that exact day.
         day_header = ft.Row(
             controls=[
                 ft.Column(
@@ -233,6 +262,7 @@ class CalendarView:
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
+        # Show cards for the selected day, or a calm placeholder prompt if none exist yet.
         if day_entries:
             entries_section: ft.Control = ft.Column(
                 controls=[
@@ -274,11 +304,13 @@ class CalendarView:
         ]
 
     def _change_month(self, delta: int) -> None:
+        """Move calendar forward (+1) or backward (-1) by one month."""
         self._year, self._month = shift_month(self._year, self._month, delta)
         self.refresh()
         self.page.update()
 
     def _jump_today(self, _=None) -> None:
+        """Reset visible month and selection back to today's date."""
         today = date.today()
         self._year = today.year
         self._month = today.month
@@ -287,14 +319,17 @@ class CalendarView:
         self.page.update()
 
     def _select_date(self, chosen: date) -> None:
+        """Select a tapped day cell and refresh the entries list beneath the grid."""
         self._selected_date = chosen
         self.refresh()
         self.page.update()
 
     def _write_for_date(self, iso_date: str) -> None:
+        """Open a blank Editor page pre-dated to the selected calendar day."""
         self.state.open_editor(EditorLaunchArgs(initial_date=iso_date))
 
     def _open_entry(self, entry: Entry) -> None:
+        """Open an existing entry from the selected day in Reading View."""
         self.state.open_editor(
             EditorLaunchArgs(entry_id=entry.id, start_in_read_mode=True)
         )

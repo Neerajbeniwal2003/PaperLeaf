@@ -1,1 +1,3 @@
+# Pinned runtime dependency for Paperleaf v1.0.0.
+# Everything else (sqlite3, hashlib, hmac, json, datetime, pathlib, asyncio) comes from Python's standard library.
 flet==1.2.2

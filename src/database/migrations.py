@@ -1,4 +1,23 @@
-"""Versioned SQLite schema migrations and offline writing prompt seeds."""
+"""
+MODULE OVERVIEW:
+This file defines Paperleaf's versioned SQLite database schema and seeds the 30
+curated offline writing prompts on first launch.
+
+WHAT THIS FILE DOES:
+1. Stores `CURATED_PROMPTS`, the peaceful offline prompts displayed on the Home screen.
+2. Stores `MIGRATION_V1_SQL`, the complete initial DDL creating all 7 tables and 4 indexes.
+3. Provides `run_migrations()` to safely and idempotently apply unapplied schema versions.
+
+IMPORTANT COMPONENTS:
+- CURATED_PROMPTS: Tuple of `(prompt_text, category)` pairs inserted once during migration v1.
+- MIGRATION_V1_SQL: SQL script defining `schema_migrations`, `writing_prompts`, `entries`,
+  `tags`, `entry_tags`, `active_draft`, and `app_settings`.
+- run_migrations: Checks applied versions so re-running it on every startup is safe.
+
+CONNECTIONS:
+- Depends on: `DatabaseManager` (`connection.py`) and `utc_now_iso` (`utils/dates.py`).
+- Used by: `src/main.py` at startup, `BackupService` after restoring a `.db` snapshot, and tests.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +26,8 @@ from utils.dates import utc_now_iso
 from .connection import DatabaseManager
 
 
+# Tuple of 30 offline writing prompts: `(prompt sentence, category)`.
+# A tuple is used because this seed list is fixed reference data.
 CURATED_PROMPTS: tuple[tuple[str, str], ...] = (
     ("What small moment brought you peace today?", "calm"),
     ("Name three quiet things you are grateful for right now.", "gratitude"),
@@ -41,18 +62,25 @@ CURATED_PROMPTS: tuple[tuple[str, str], ...] = (
 )
 
 
+# SAFE MODIFICATION GUIDE (Database Structure):
+# Never edit Migration v1 after users already have a database — instead, append a new
+# `if 2 not in applied:` block inside `run_migrations()` so existing data upgrades safely.
 MIGRATION_V1_SQL = """
+-- Tracks which schema version numbers have already been applied to this database file.
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version     INTEGER PRIMARY KEY,
     applied_at  TEXT NOT NULL
 );
 
+-- Stores offline writing prompts shown on the Home card and linked to entries.
 CREATE TABLE IF NOT EXISTS writing_prompts (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     text      TEXT NOT NULL UNIQUE,
     category  TEXT NOT NULL DEFAULT 'reflection'
 );
 
+-- Main diary entries table.
+-- CHECK constraints protect data integrity at the SQLite level itself.
 CREATE TABLE IF NOT EXISTS entries (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     entry_date   TEXT NOT NULL,
@@ -69,18 +97,23 @@ CREATE TABLE IF NOT EXISTS entries (
     prompt_id    INTEGER,
     created_at   TEXT NOT NULL,
     updated_at   TEXT NOT NULL,
+    -- If a prompt is removed, keep the diary entry and simply set `prompt_id` to NULL.
     FOREIGN KEY (prompt_id) REFERENCES writing_prompts(id) ON DELETE SET NULL
 );
 
+-- Speeds up chronological listing on Home, History, and Calendar.
 CREATE INDEX IF NOT EXISTS idx_entries_date
     ON entries (entry_date DESC, created_at DESC);
 
+-- Partial index covering only entries that have a mood set.
 CREATE INDEX IF NOT EXISTS idx_entries_mood
     ON entries (mood) WHERE mood IS NOT NULL;
 
+-- Partial index covering only starred favorite entries.
 CREATE INDEX IF NOT EXISTS idx_entries_favorite
     ON entries (is_favorite) WHERE is_favorite = 1;
 
+-- Normalized tags table; `name` stores lowercase uniqueness key, `display_name` keeps casing.
 CREATE TABLE IF NOT EXISTS tags (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT NOT NULL UNIQUE,
@@ -88,6 +121,8 @@ CREATE TABLE IF NOT EXISTS tags (
     created_at    TEXT NOT NULL
 );
 
+-- Join (many-to-many) table linking entries to tags.
+-- `ON DELETE CASCADE` removes link rows automatically when an entry or tag is deleted.
 CREATE TABLE IF NOT EXISTS entry_tags (
     entry_id  INTEGER NOT NULL,
     tag_id    INTEGER NOT NULL,
@@ -96,9 +131,12 @@ CREATE TABLE IF NOT EXISTS entry_tags (
     FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE
 );
 
+-- Speeds up filtering entries by a specific tag.
 CREATE INDEX IF NOT EXISTS idx_entry_tags_tag
     ON entry_tags (tag_id);
 
+-- Singleton table (`CHECK (id = 1)`) storing at most one active uncommitted draft.
+-- Keeping drafts separate prevents half-written text from polluting saved History/Calendar.
 CREATE TABLE IF NOT EXISTS active_draft (
     id          INTEGER PRIMARY KEY CHECK (id = 1),
     entry_id    INTEGER,
@@ -111,6 +149,7 @@ CREATE TABLE IF NOT EXISTS active_draft (
     updated_at  TEXT NOT NULL
 );
 
+-- Simple key-value table for user preferences and optional hashed PIN lock data.
 CREATE TABLE IF NOT EXISTS app_settings (
     key         TEXT PRIMARY KEY,
     value       TEXT NOT NULL,
@@ -121,7 +160,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 def run_migrations(db: DatabaseManager) -> None:
     """Apply pending schema migrations idempotently."""
+    # Run the migration check inside an atomic transaction.
     with db.transaction() as conn:
+        # Ensure the tracking table exists even on a brand-new empty database.
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -130,18 +171,25 @@ def run_migrations(db: DatabaseManager) -> None:
             )
             """
         )
+        # Set comprehension collects every version integer that has already run.
         applied = {
             row["version"]
             for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
         }
 
+        # Apply Migration v1 only if it has not been recorded yet.
         if 1 not in applied:
+            # `executescript()` executes multiple SQL statements in one call.
             conn.executescript(MIGRATION_V1_SQL)
+            # Re-enable foreign keys explicitly after `executescript`.
             conn.execute("PRAGMA foreign_keys = ON;")
+            # `executemany()` runs the same parameterized INSERT once per tuple in `CURATED_PROMPTS`.
+            # `INSERT OR IGNORE` safely skips duplicates if a prompt already exists.
             conn.executemany(
                 "INSERT OR IGNORE INTO writing_prompts (text, category) VALUES (?, ?)",
                 CURATED_PROMPTS,
             )
+            # Record version 1 as completed so future launches skip this block.
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?)",
                 (utc_now_iso(),),

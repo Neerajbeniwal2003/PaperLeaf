@@ -1,4 +1,24 @@
-"""Reusable dialogs and bottom sheets (confirm, mood picker, tag picker)."""
+"""
+MODULE OVERVIEW:
+This file provides Paperleaf's shared modal dialogs and bottom sheets so screens
+can ask for confirmation or let users pick moods and tags cleanly.
+
+WHAT THIS FILE DOES:
+1. `show_confirm_dialog`: Opens a modal `ft.AlertDialog` with optional `on_cancel` callback.
+2. `show_mood_picker_sheet`: Opens an `ft.BottomSheet` listing all 7 moods plus a "Clear" action.
+3. `show_tag_picker_sheet`: Opens an `ft.BottomSheet` to add new tags, remove attached tags,
+   or quickly tap existing recent tags.
+
+IMPORTANT COMPONENTS:
+- show_confirm_dialog: Reusable confirm/cancel dialog (destructive or standard).
+- show_mood_picker_sheet: Visual mood selector sheet.
+- show_tag_picker_sheet: Interactive tag editor sheet using local closure state.
+
+CONNECTIONS:
+- Depends on: `flet`, `models.mood.MOODS`, `models.tag.Tag`, `ui.components.buttons`,
+  `ui.components.chips`, `ui.theme`, and `utils.text`.
+- Used by: `HomeView` (discard draft) and `EditorView` (delete, draft conflict, mood, tags).
+"""
 
 from __future__ import annotations
 
@@ -25,6 +45,8 @@ def show_confirm_dialog(
     on_confirm: Callable[[], None],
     on_cancel: Optional[Callable[[], None]] = None,
 ) -> None:
+    """Display a modal confirmation dialog and invoke `on_confirm` or `on_cancel`."""
+    # Nested callback closure closes the dialog first, then invokes the optional cancel handler.
     def close(_=None):
         page.pop_dialog()
         if on_cancel is not None:
@@ -40,6 +62,7 @@ def show_confirm_dialog(
         else primary_button(confirm_label, confirm, height=42)
     )
 
+    # ft.AlertDialog: Modal overlay dialog interrupting the flow for important decisions.
     dialog = ft.AlertDialog(
         modal=True,
         title=ft.Text(title, font_family=Fonts.SERIF_MEDIUM, size=19, color=Colors.TEXT_PRIMARY),
@@ -68,6 +91,7 @@ def show_mood_picker_sheet(
     current_mood: Optional[str],
     on_select: Callable[[Optional[str]], None],
 ) -> None:
+    """Display a bottom sheet with all 7 warm mood options."""
     def pick(mood_key: Optional[str]):
         page.pop_dialog()
         on_select(mood_key)
@@ -101,14 +125,17 @@ def show_mood_picker_sheet(
                 border_radius=Radii.BUTTON,
                 padding=ft.Padding.symmetric(horizontal=16, vertical=12),
                 ink=True,
+                # Default argument `k=m.key` captures THIS iteration's mood key in the lambda.
                 on_click=lambda _, k=m.key: pick(k),
             )
         )
 
+    # ft.BottomSheet: Slide-up panel anchored to the bottom of the mobile screen.
     sheet = ft.BottomSheet(
         content=ft.Container(
             content=ft.Column(
                 controls=[
+                    # Subtle pill-shaped drag handle at top center of the sheet.
                     ft.Container(
                         width=40,
                         height=4,
@@ -153,9 +180,12 @@ def show_tag_picker_sheet(
     existing_tags: list[Tag],
     on_done: Callable[[list[str]], None],
 ) -> None:
+    """Display a bottom sheet for adding, removing, and reusing entry tags."""
+    # Copy the incoming list so cancelling/editing doesn't mutate the caller's list early.
     chosen: list[str] = list(selected_tags)
     chosen_wrap = ft.Row(spacing=6, run_spacing=6, wrap=True)
     suggestions_wrap = ft.Row(spacing=6, run_spacing=6, wrap=True)
+    # ft.TextField: Editable single-line text input box.
     new_tag_field = ft.TextField(
         hint_text="Add a tag (e.g. rain, books, tea)",
         hint_style=ft.TextStyle(color=Colors.TEXT_MUTED, font_family=Fonts.SANS_REGULAR),
@@ -170,6 +200,7 @@ def show_tag_picker_sheet(
     )
 
     def refresh_chips():
+        # Rebuild both attached tags and unused suggestion pills, then ask Flet to redraw.
         chosen_lower = {t.lower() for t in chosen}
         chosen_wrap.controls = [
             tag_badge(t, on_remove=lambda _, name=t: remove_tag(name))
@@ -203,6 +234,7 @@ def show_tag_picker_sheet(
                     on_click=lambda _, d=tag.display_name: add_tag_value(d),
                 )
             )
+        # Tell Flet to send updated control lists to the Flutter renderer.
         page.update()
 
     def add_tag_value(raw: str):
@@ -215,12 +247,15 @@ def show_tag_picker_sheet(
         refresh_chips()
 
     def remove_tag(name: str):
+        # Slice assignment `chosen[:] = ...` updates the existing list in place for all closures.
         chosen[:] = [t for t in chosen if t.lower() != name.lower()]
         refresh_chips()
 
+    # Pressing Enter/Done on the keyboard also adds the typed tag.
     new_tag_field.on_submit = lambda e: add_tag_value(e.control.value or "")
 
     def finish(_=None):
+        # If the user typed a tag and tapped "Done" without hitting "+", include it automatically.
         pending = (new_tag_field.value or "").strip()
         if pending:
             chosen.extend(deduplicate_tags([pending]))
